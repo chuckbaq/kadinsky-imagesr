@@ -1,0 +1,6 @@
+Kandinsky ImageSR UI/UX adaptation, 2026 Sylvain Filoni / fffiloni.
+Based on kandinskylab/Kandinsky-ImageSR-2.0-Demo at the revision in UPSTREAM.json.
+Original model and pipeline: gen-ai-team / Kandinsky Lab, MIT (LICENSE).
+Model bundle VAE: Black Forest Labs FLUX.1-schnell, Apache-2.0.
+Example provenance: assets/examples/credits.md.
+Frontend dependency licenses: static/vendor/.

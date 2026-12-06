@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Kandinsky ImageSR</title>
+  <link rel="stylesheet" href="/static/app.css?v=0.3.0">
+  <script type="module" src="/static/app.js?v=0.3.0"></script>
+</head>
+<body>
+  <main class="app" id="app">
+    <header class="masthead">
+      <h1>Kandinsky <span>ImageSR 2.0</span></h1>
+      <div class="header-actions">
+        <button id="clear" class="quiet" type="button" hidden>Clear</button>
+        <button id="upload" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-5 5 5-5 5 5"/></svg><span id="upload-label">Upload image</span></button>
+      </div>
+    </header>
+
+    <section class="viewport" id="viewport" aria-label="Image viewer">
+      <div class="empty" id="empty">
+        <button class="empty-upload" id="empty-upload" type="button">Choose an image <svg class="control-icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 13V3m-4 4 4-4 4 4"/></svg></button>
+        <p>Drop a file here or paste an image.</p>
+        <button class="text-link" type="button" data-open-examples>Try a saved example</button>
+      </div>
+      <div class="image-scroller" id="scroller" data-mode="fill" tabindex="0" aria-label="Image. Scroll or drag to reframe." hidden>
+        <div class="image-frame" id="frame">
+          <img id="after" alt="Enhanced image" draggable="false" hidden>
+          <div class="before-layer" id="before-layer"><img id="before" alt="Original image" draggable="false"></div>
+        </div>
+      </div>
+      <div class="comparison-overlay" id="comparison-overlay" hidden>
+        <span class="image-label original" id="original-label" hidden>Original</span>
+        <span class="image-label enhanced" id="enhanced-label" hidden>Enhanced</span>
+        <div class="divider" id="divider" hidden>
+          <div class="divider-handle" aria-hidden="true"><svg class="control-icon " viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="m8 6-4 4 4 4m4-8 4 4-4 4"/></svg></div>
+          <input type="range" id="comparison" min="0" max="100" value="50" step="1" aria-label="Before and after comparison">
+        </div>
+      </div>
+      <span class="framing-hint" id="framing-hint" hidden>Drag to reframe · Fit shows the full image</span>
+      <aside class="processing" id="processing" aria-label="Processing progress" hidden>
+        <div class="processing-summary"><span id="processing-label" role="status" aria-live="polite">Submitting request…</span><span id="processing-elapsed" aria-label="Elapsed time"></span></div>
+        <ol class="processing-steps" aria-label="Processing stages">
+          <li><span class="step-mark" aria-hidden="true"></span><span>Request</span></li>
+          <li><span class="step-mark" aria-hidden="true"></span><span>Prepare</span></li>
+          <li><span class="step-mark" aria-hidden="true"></span><span>GPU</span></li>
+          <li><span class="step-mark" aria-hidden="true"></span><span>Enhance</span></li>
+          <li><span class="step-mark" aria-hidden="true"></span><span>Export</span></li>
+          <li><span class="step-mark" aria-hidden="true"></span><span>Ready</span></li>
+        </ol>
+      </aside>
+      <div class="drop-target" id="drop-target" hidden>Drop to replace image</div>
+    </section>
+
+    <section class="toolbar" id="toolbar" aria-label="Image controls" hidden>
+      <div class="settings">
+        <fieldset class="scales" id="scales"><legend class="sr-only">Output scale</legend>
+          <label title="Enhance without enlarging"><input type="radio" name="scale" value="1"><span>×1</span></label>
+          <label><input type="radio" name="scale" value="2"><span>×2</span></label>
+          <label><input type="radio" name="scale" value="4" checked><span>×4</span></label>
+        </fieldset>
+        <div class="creativity-wrap">
+          <button id="creativity-toggle" type="button" aria-expanded="false" aria-controls="creativity-panel">Creativity <span id="creativity-value">4</span><svg class="control-icon chevron-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 6 4 4 4-4"/></svg></button>
+          <div id="creativity-panel" class="popover" hidden>
+            <label for="creativity">Creativity <output id="creativity-output">4</output></label>
+            <input id="creativity" type="range" min="0" max="8" value="4" step="1">
+            <p>Higher values allow stronger changes to image details.</p>
+            <button type="button" class="text-link" id="reset-creativity">Reset to 4</button>
+          </div>
+        </div>
+        <button id="run" type="button">Upscale ×4</button>
+      </div>
+      <output class="dimensions" id="dimensions" aria-label="Image dimensions"></output>
+      <div class="view-actions">
+        <button id="compare" type="button" aria-pressed="true" disabled>Compare</button>
+        <button id="fill" type="button" aria-pressed="true" title="Fill the viewer. Drag to reframe. The downloaded image stays complete.">Fill</button>
+        <button id="fit" type="button" aria-pressed="false" title="Show the complete image">Fit</button>
+        <button id="actual" type="button" aria-pressed="false" title="One image pixel per screen pixel">100%</button>
+        <a id="download" class="download" download hidden>Download <svg class="control-icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10m-4-4 4 4 4-4"/></svg></a>
+      </div>
+    </section>
+
+    <div class="feedback" id="feedback" hidden>
+      <span class="activity" id="activity" hidden aria-hidden="true"></span>
+      <span id="status" role="status" aria-live="polite"></span>
+      <span id="elapsed" class="quiet" aria-label="Elapsed time"></span>
+    </div>
+
+    <footer>
+      <div class="credits"><a href="https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0" target="_blank" rel="noreferrer">Kandinsky Lab</a><span> · </span><a href="https://huggingface.co/fffiloni" target="_blank" rel="noreferrer">UI/UX Sylvain Filoni</a></div>
+      <div class="footer-actions"><button type="button" data-open-examples>Examples</button><button type="button" id="about">About</button></div>
+    </footer>
+    <input id="file" class="sr-only" type="file" accept="image/*" tabindex="-1" aria-label="Upload image">
+  </main>
+
+  <dialog id="examples-dialog" aria-labelledby="examples-title">
+    <header class="dialog-header"><h2 id="examples-title">Examples</h2><button type="button" class="dialog-close" data-close aria-label="Close" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 5 14 14M19 5 5 19"/></svg></button></header>
+    <p>Open a saved comparison. No processing starts.</p>
+    <div class="examples-grid" id="examples-list"></div>
+    <p class="quiet"><a href="/studio-assets/examples/credits.md" target="_blank">Image credits</a></p>
+  </dialog>
+  <dialog id="about-dialog" aria-labelledby="about-title">
+    <header class="dialog-header"><h2 id="about-title">Kandinsky ImageSR</h2><button type="button" class="dialog-close" data-close aria-label="Close" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 5 14 14M19 5 5 19"/></svg></button></header>
+    <p>Enhance at the original size, or enlarge ×2 or ×4. Creativity controls the strength of the model’s changes.</p>
+    <p>Fill covers the viewer and crops only the preview. Drag or scroll to reframe. Fit shows the whole image; 100% displays native pixels. Downloads always contain the complete image.</p>
+    <p>Outputs are RGB PNGs. Transparency is converted to RGB. The longest output side is limited to 8192 pixels; larger inputs are resized before processing.</p>
+    <p>For ×2 and ×4, the original is enlarged using bicubic interpolation for comparison. Saved examples were generated by the source Space.</p>
+    <p><a href="https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0" target="_blank" rel="noreferrer">Model by Kandinsky Lab</a></p>
+    <p>UI/UX by <a href="https://huggingface.co/fffiloni" target="_blank" rel="noreferrer">Sylvain Filoni / fffiloni</a>. Model and pipeline: MIT. Bundled FLUX VAE: Apache-2.0.</p>
+    <p class="quiet">Version 0.3.0-colab · <a href="/health" target="_blank" rel="noreferrer">Runtime status</a></p>
+  </dialog>
+</body>
+</html>

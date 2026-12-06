@@ -1,0 +1,10 @@
+# PyTorch with CUDA is preinstalled in Google Colab; install torch separately for local setups if needed.
+accelerate>=1.7,<2
+diffusers>=0.41.0
+huggingface-hub>=1.32,<2
+Pillow>=10
+python-multipart>=0.0.9
+safetensors>=0.8,<0.9
+starlette>=0.40
+transformers>=5.20,<6
+uvicorn>=0.30
