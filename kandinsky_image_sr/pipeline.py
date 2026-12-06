@@ -369,9 +369,11 @@ class KandinskyImageSRPipeline(DiffusionPipeline):
             if progress_callback is not None:
                 progress_callback(completed_tiles, total_tiles)
 
-        tensor = (accumulator / weights.clamp_min(1e-6))[
-            :, :, : original_h * upscale_factor, : original_w * upscale_factor
-        ].cpu()
+        del padded, input_tensor
+        accumulator.div_(weights.clamp_min_(1e-6))
+        del weights
+        tensor = accumulator[:, :, : original_h * upscale_factor, : original_w * upscale_factor].cpu()
+        del accumulator
         if output_type == "pil":
             output: Any = [tensor_to_pil(tensor)]
         elif output_type == "np":
