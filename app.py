@@ -19,6 +19,7 @@ from threading import Lock
 from urllib.parse import unquote, urlparse
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("MALLOC_ARENA_MAX", "2")
 
 import torch
 import uvicorn
@@ -40,6 +41,7 @@ from kandinsky_image_sr.runtime import (
     detect_gpu,
     fit_input_size,
     load_pipeline,
+    release_memory,
 )
 
 APP_DIR = Path(__file__).resolve().parent
@@ -133,11 +135,7 @@ def _upscale_one(image: Image.Image, scale: int, creativity: int):
         LOGGER.info("Inference finished in %.2fs", time.perf_counter() - started)
         yield output
     finally:
-        cuda = getattr(torch, "cuda", None)
-        if cuda is not None and getattr(cuda, "is_available", lambda: False)():
-            empty_cache = getattr(cuda, "empty_cache", None)
-            if empty_cache is not None:
-                empty_cache()
+        release_memory()
 
 
 def _requested_path(value) -> str:
@@ -224,61 +222,71 @@ def _render_events(source, scale, creativity, *, compare: bool):
         raise AppError("Upload a source image first.")
     yield {"phase": "preparing"}
     scale_value, creativity_value = _validate(scale, creativity)
-    image = _open_srgb(source)
-    original_size = image.size
-    fitted_size = _fit_input_size(original_size, scale_value)
-    if fitted_size != original_size:
-        image = image.resize(fitted_size, resample=Image.Resampling.LANCZOS)
-    LOGGER.info(
-        "Enhance request: source=%s scale=x%d creativity=%d input=%dx%d fitted=%dx%d",
-        source,
-        scale_value,
-        creativity_value,
-        original_size[0],
-        original_size[1],
-        fitted_size[0],
-        fitted_size[1],
-    )
-    yield {"phase": "waiting_gpu"}
+    image = None
     result = None
-    with MODEL_LOCK:
-        with closing(_upscale_one(image, scale_value, creativity_value)) as inference:
-            for item in inference:
-                if item is None:
-                    yield {"phase": "processing"}
-                else:
-                    result = item
-    if result is None:
-        raise RuntimeError("The model returned no image.")
-    yield {"phase": "finalizing"}
-    info = (
-        f"{image.width} × {image.height} → {result.width} × {result.height} px"
-        f" · ×{scale_value} · Creativity {creativity_value}"
-    )
-    if fitted_size != original_size:
-        info += f" · Input resized from {original_size[0]} × {original_size[1]} px"
-    result_path = _save_temp(result, "imagesr-result-")
-    preview_path = None
-    baseline_path = None
-    if compare:
-        try:
-            preview_path = _save_preview_webp(result, "imagesr-preview-")
-            baseline = image if result.size == image.size else image.resize(result.size, Image.Resampling.BICUBIC)
-            baseline_path = _save_preview_webp(baseline, "imagesr-baseline-")
-        except Exception:
-            Path(result_path).unlink(missing_ok=True)
-            if preview_path is not None:
-                Path(preview_path).unlink(missing_ok=True)
-            raise
-    LOGGER.info("Export complete: output=%dx%d", result.width, result.height)
-    yield {
-        "phase": "ready",
-        "paths": (result_path, baseline_path, info),
-        "preview_path": preview_path,
-        "input_size": list(original_size),
-        "processed_size": list(fitted_size),
-        "output_size": list(result.size),
-    }
+    baseline = None
+    try:
+        image = _open_srgb(source)
+        original_size = image.size
+        fitted_size = _fit_input_size(original_size, scale_value)
+        if fitted_size != original_size:
+            image = image.resize(fitted_size, resample=Image.Resampling.LANCZOS)
+        LOGGER.info(
+            "Enhance request: source=%s scale=x%d creativity=%d input=%dx%d fitted=%dx%d",
+            source,
+            scale_value,
+            creativity_value,
+            original_size[0],
+            original_size[1],
+            fitted_size[0],
+            fitted_size[1],
+        )
+        yield {"phase": "waiting_gpu"}
+        with MODEL_LOCK:
+            with closing(_upscale_one(image, scale_value, creativity_value)) as inference:
+                for item in inference:
+                    if item is None:
+                        yield {"phase": "processing"}
+                    else:
+                        result = item
+        if result is None:
+            raise RuntimeError("The model returned no image.")
+        yield {"phase": "finalizing"}
+        out_size = result.size
+        info = (
+            f"{image.width} × {image.height} → {out_size[0]} × {out_size[1]} px"
+            f" · ×{scale_value} · Creativity {creativity_value}"
+        )
+        if fitted_size != original_size:
+            info += f" · Input resized from {original_size[0]} × {original_size[1]} px"
+        result_path = _save_temp(result, "imagesr-result-")
+        preview_path = None
+        baseline_path = None
+        if compare:
+            try:
+                preview_path = _save_preview_webp(result, "imagesr-preview-")
+                baseline = image if out_size == image.size else image.resize(out_size, Image.Resampling.BICUBIC)
+                baseline_path = _save_preview_webp(baseline, "imagesr-baseline-")
+            except Exception:
+                Path(result_path).unlink(missing_ok=True)
+                if preview_path is not None:
+                    Path(preview_path).unlink(missing_ok=True)
+                raise
+        del result, baseline, image
+        result = baseline = image = None
+        release_memory()
+        LOGGER.info("Export complete: output=%dx%d", out_size[0], out_size[1])
+        yield {
+            "phase": "ready",
+            "paths": (result_path, baseline_path, info),
+            "preview_path": preview_path,
+            "input_size": list(original_size),
+            "processed_size": list(fitted_size),
+            "output_size": list(out_size),
+        }
+    finally:
+        del result, baseline, image
+        release_memory()
 
 
 def _render(source, scale, creativity, *, compare: bool) -> tuple[str, str | None, str | None, str]:
