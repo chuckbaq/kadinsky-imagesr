@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import logging
 import os
+import queue
 import re
 import tempfile
+import threading
+import time
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -16,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
+import torch
 import uvicorn
 from PIL import Image, ImageOps
 from starlette.applications import Starlette
@@ -42,7 +47,22 @@ ASSETS_DIR = APP_DIR / "assets"
 EXAMPLES_DIR = ASSETS_DIR / "examples"
 VERSION = "0.3.0-colab"
 MODEL_LOCK = Lock()
-LOGGER = logging.getLogger("imagesr")
+SSE_KEEPALIVE_SECONDS = 5.0
+_PROGRESS_STATE = threading.local()
+
+
+def _configure_logging() -> logging.Logger:
+    logger = logging.getLogger("imagesr")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        logger.addHandler(handler)
+        logger.propagate = False
+    return logger
+
+
+LOGGER = _configure_logging()
 
 _UPLOAD_DIR: Path | None = None
 _ALLOWED_UPLOAD_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
@@ -73,7 +93,9 @@ def get_pipeline():
     """Return the cached pipeline instance, loading it lazily if needed."""
     global PIPELINE
     if PIPELINE is None:
+        LOGGER.info("Loading Kandinsky ImageSR pipeline (config=%s)", PIPELINE_CONFIG)
         PIPELINE = load_pipeline(**PIPELINE_CONFIG)
+        LOGGER.info("Pipeline loaded")
     return PIPELINE
 
 
@@ -81,10 +103,41 @@ def _fit_input_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
     return fit_input_size(size, scale)
 
 
+def _supports_progress_callback(callable_obj) -> bool:
+    try:
+        params = inspect.signature(callable_obj).parameters
+    except (TypeError, ValueError):
+        return False
+    return "progress_callback" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def _upscale_one(image: Image.Image, scale: int, creativity: int):
     pipeline = get_pipeline()
     yield None
-    yield pipeline(image, upscale_factor=scale, creativity=creativity).images[0]
+
+    def on_progress(done: int, total: int) -> None:
+        LOGGER.info("Tile %d/%d complete", done, total)
+        callback = getattr(_PROGRESS_STATE, "callback", None)
+        if callback is not None:
+            callback(done, total)
+
+    kwargs: dict = {"upscale_factor": scale, "creativity": creativity}
+    if _supports_progress_callback(pipeline.__call__):
+        kwargs["progress_callback"] = on_progress
+
+    started = time.perf_counter()
+    try:
+        output = pipeline(image, **kwargs).images[0]
+        LOGGER.info("Inference finished in %.2fs", time.perf_counter() - started)
+        yield output
+    finally:
+        cuda = getattr(torch, "cuda", None)
+        if cuda is not None and getattr(cuda, "is_available", lambda: False)():
+            empty_cache = getattr(cuda, "empty_cache", None)
+            if empty_cache is not None:
+                empty_cache()
 
 
 def _requested_path(value) -> str:
@@ -163,6 +216,16 @@ def _render_events(source, scale, creativity, *, compare: bool):
     fitted_size = _fit_input_size(original_size, scale_value)
     if fitted_size != original_size:
         image = image.resize(fitted_size, resample=Image.Resampling.LANCZOS)
+    LOGGER.info(
+        "Enhance request: source=%s scale=x%d creativity=%d input=%dx%d fitted=%dx%d",
+        source,
+        scale_value,
+        creativity_value,
+        original_size[0],
+        original_size[1],
+        fitted_size[0],
+        fitted_size[1],
+    )
     yield {"phase": "waiting_gpu"}
     result = None
     with MODEL_LOCK:
@@ -190,6 +253,7 @@ def _render_events(source, scale, creativity, *, compare: bool):
         except Exception:
             Path(result_path).unlink(missing_ok=True)
             raise
+    LOGGER.info("Export complete: output=%dx%d", result.width, result.height)
     yield {
         "phase": "ready",
         "paths": (result_path, baseline_path, info),
@@ -342,14 +406,53 @@ async def _http_enhance_stream(request: Request):
     scale = body.get("scale", 4)
     creativity = body.get("creativity", 4)
 
-    def sse_events():
+    events_queue: queue.Queue[tuple[str, object]] = queue.Queue()
+    cancel_event = threading.Event()
+
+    def worker() -> None:
+        _PROGRESS_STATE.callback = lambda done, total: events_queue.put(
+            ("event", {"phase": "processing", "detail": f"Enhancing tile {done}/{total}…"})
+        )
         try:
             with closing(api_enhance_stream(source, scale, creativity)) as events:
                 for event in events:
-                    yield f"data: {json.dumps(event)}\n\n"
-        except (AppError, OSError, RuntimeError, ValueError) as error:
-            message = str(error).split("\n")[0] or "Processing failed."
-            yield f"data: {json.dumps({'phase': 'error', 'message': message})}\n\n"
+                    if cancel_event.is_set():
+                        break
+                    events_queue.put(("event", event))
+        except Exception as error:
+            LOGGER.exception("Unhandled error during image enhancement")
+            first_line = str(error).splitlines()[0] if str(error) else ""
+            if isinstance(error, AppError) and first_line:
+                message = first_line
+            elif first_line:
+                message = f"{type(error).__name__}: {first_line}"
+            else:
+                message = type(error).__name__
+            events_queue.put(("error", message))
+        finally:
+            _PROGRESS_STATE.callback = None
+            events_queue.put(("done", None))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
+    def sse_events():
+        try:
+            while True:
+                try:
+                    kind, payload = events_queue.get(timeout=SSE_KEEPALIVE_SECONDS)
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "event":
+                    yield f"data: {json.dumps(payload)}\n\n"
+                elif kind == "error":
+                    yield f"data: {json.dumps({'phase': 'error', 'message': payload})}\n\n"
+                    break
+                elif kind == "done":
+                    break
+        finally:
+            cancel_event.set()
 
     return StreamingResponse(
         sse_events(),
