@@ -241,3 +241,19 @@ def test_sse_emits_keepalives_and_tile_progress(app, monkeypatch, uploaded_sampl
     assert any(e.get("phase") == "processing" and e.get("detail") == "Enhancing tile 1/2…" for e in events)
     assert events[-1]["phase"] == "ready"
 
+
+def test_release_memory_runs_cleanly(app, monkeypatch):
+    import types
+    from kandinsky_image_sr import runtime
+
+    calls = []
+    fake_cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        empty_cache=lambda: calls.append("empty_cache"),
+        ipc_collect=lambda: calls.append("ipc_collect"),
+    )
+    monkeypatch.setattr(runtime.torch, "cuda", fake_cuda)
+    runtime.release_memory()
+    assert calls == ["empty_cache", "ipc_collect"]
+
+
