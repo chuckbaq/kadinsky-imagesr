@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -201,6 +204,25 @@ def fit_input_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
     return max(1, round(width * ratio)), max(1, round(height * ratio))
 
 
+def release_memory() -> None:
+    """Force garbage collection, clear CUDA cache, and trim Linux glibc heap arenas."""
+    gc.collect()
+    cuda = getattr(torch, "cuda", None)
+    if cuda is not None and getattr(cuda, "is_available", lambda: False)():
+        for fn_name in ("empty_cache", "ipc_collect"):
+            fn = getattr(cuda, fn_name, None)
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:
+                    pass
+    if sys.platform == "linux":
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
 def enhance_image(
     pipeline: KandinskyImageSRPipeline,
     source: Image.Image | str | Path,
@@ -227,13 +249,17 @@ def enhance_image(
     if fitted_size != original_size:
         image = image.resize(fitted_size, resample=Image.Resampling.LANCZOS)
 
-    result = pipeline(image, upscale_factor=scale_value, creativity=creativity_value).images[0]
-    metadata = {
-        "input_size": list(original_size),
-        "processed_size": list(fitted_size),
-        "output_size": list(result.size),
-        "scale": scale_value,
-        "creativity": creativity_value,
-        "resized_input": fitted_size != original_size,
-    }
-    return result, metadata
+    try:
+        result = pipeline(image, upscale_factor=scale_value, creativity=creativity_value).images[0]
+        metadata = {
+            "input_size": list(original_size),
+            "processed_size": list(fitted_size),
+            "output_size": list(result.size),
+            "scale": scale_value,
+            "creativity": creativity_value,
+            "resized_input": fitted_size != original_size,
+        }
+        return result, metadata
+    finally:
+        del image
+        release_memory()
