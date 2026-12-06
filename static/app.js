@@ -23,12 +23,13 @@ function resetProgress() {
   state.phase = -1; state.processing = false;
   $('processing').hidden = true; $('elapsed').textContent = '';
 }
-function progress(phase, failed = false) {
+function progress(phase, failed = false, detail = null) {
   const index = phaseNumbers[phase] ?? state.phase;
   if (index < state.phase) return;
   state.phase = index;
+  const label = failed ? 'Processing stopped.' : (detail || phaseLabels[phase]);
   $('processing').hidden = false;
-  $('processing-label').textContent = failed ? 'Processing stopped.' : phaseLabels[phase];
+  $('processing-label').textContent = label;
   $('processing-elapsed').textContent = elapsedText();
   document.querySelectorAll('.processing-steps li').forEach((step, i) => {
     const value = i < index || index === 5 && !failed ? 'done' : i === index ? (failed ? 'failed' : 'active') : 'pending';
@@ -37,7 +38,7 @@ function progress(phase, failed = false) {
     if (i === index) step.setAttribute('aria-current', 'step'); else step.removeAttribute('aria-current');
   });
   if (!failed && index < 5) $('run').textContent = phase === 'queued' ? 'Waiting…' : phaseButtons[index];
-  if (!failed) status(phaseLabels[phase]);
+  if (!failed) status(label);
   $('framing-hint').hidden = true;
 }
 
@@ -220,7 +221,7 @@ async function run() {
         if (!payload || typeof payload !== 'object') continue;
         if (payload.phase === 'error') throw new Error(payload.message || 'Processing failed.');
         if (payload.phase === 'ready') finalResult = payload;
-        else if (phaseLabels[payload.phase]) progress(payload.phase);
+        else if (phaseLabels[payload.phase]) progress(payload.phase, false, payload.detail);
       }
     };
     while (true) {
