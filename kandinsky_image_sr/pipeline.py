@@ -279,6 +279,7 @@ class KandinskyImageSRPipeline(DiffusionPipeline):
         secondary_pipeline: KandinskyImageSRPipeline | None = None,
         output_type: str = "pil",
         return_dict: bool = True,
+        progress_callback: Callable[[int, int], None] | None = None,
     ) -> KandinskyImageSROutput | tuple[Any]:
         """Super-resolve one image.
 
@@ -344,6 +345,8 @@ class KandinskyImageSRPipeline(DiffusionPipeline):
                 tiles.append(tile)
             return torch.cat(tiles).clamp(0.0, 1.0)
 
+        completed_tiles = 0
+        total_tiles = len(cells)
         for chunk, predictions in self._tile_predictions(
             _chunks(cells, tile_batch_size), prepare_tiles, timestep, device, timestep_index, secondary_pipeline
         ):
@@ -362,6 +365,9 @@ class KandinskyImageSRPipeline(DiffusionPipeline):
                     predictions[index : index + 1] * window
                 )
                 weights[:, :, top_hr : top_hr + tile_size, left_hr : left_hr + tile_size] += window
+            completed_tiles += len(chunk)
+            if progress_callback is not None:
+                progress_callback(completed_tiles, total_tiles)
 
         tensor = (accumulator / weights.clamp_min(1e-6))[
             :, :, : original_h * upscale_factor, : original_w * upscale_factor
