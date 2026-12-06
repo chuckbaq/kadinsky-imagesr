@@ -158,8 +158,9 @@ function setDownload(result) {
 }
 async function applyResult(result) {
   if (!result?.image_url || !result?.baseline_url) throw new Error('No image was returned. Please try again.');
-  // Decode both files before replacing the previous valid result or declaring success.
-  const [after, before] = await Promise.all([decode(safeUrl(result.image_url)), decode(safeUrl(result.baseline_url))]);
+  const previewUrl = result.preview_url || result.image_url;
+  // Decode both preview files before replacing the previous valid result or declaring success.
+  const [after, before] = await Promise.all([decode(safeUrl(previewUrl)), decode(safeUrl(result.baseline_url))]);
   if (after.naturalWidth !== before.naturalWidth || after.naturalHeight !== before.naturalHeight) throw new Error('The comparison images do not have matching dimensions.');
   $('after').src = after.src; $('before').src = before.src;
   state.result = result; state.size = [after.naturalWidth, after.naturalHeight];
