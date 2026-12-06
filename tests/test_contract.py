@@ -191,3 +191,41 @@ def test_auto_offload_selection_for_t4_vs_l4(app, monkeypatch):
     l4_pipe = runtime.load_pipeline(device="cuda", cpu_offload="auto", attention="native")
     assert l4_pipe.offloaded is False
     assert l4_pipe.device == "cuda"
+
+
+def test_sse_emits_error_on_unexpected_exception(app, monkeypatch, uploaded_sample):
+    def crash_gpu(*args):
+        yield None
+        raise TypeError("bad tensor dtype")
+
+    monkeypatch.setattr(app, "_upscale_one", crash_gpu)
+    client = TestClient(app.server)
+    resp = client.post("/api/enhance_stream", json={"source": uploaded_sample, "scale": 1, "creativity": 4})
+    assert resp.status_code == 200
+    events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
+    assert events[-1] == {"phase": "error", "message": "TypeError: bad tensor dtype"}
+    assert app.MODEL_LOCK.acquire(blocking=False)
+    app.MODEL_LOCK.release()
+
+
+def test_sse_emits_keepalives_and_tile_progress(app, monkeypatch, uploaded_sample):
+    import time
+
+    def slow_gpu(image, scale, creativity):
+        yield None
+        time.sleep(0.06)
+        cb = getattr(app._PROGRESS_STATE, "callback", None)
+        if cb is not None:
+            cb(1, 2)
+        yield image.copy()
+
+    monkeypatch.setattr(app, "_upscale_one", slow_gpu)
+    monkeypatch.setattr(app, "SSE_KEEPALIVE_SECONDS", 0.02)
+    client = TestClient(app.server)
+    resp = client.post("/api/enhance_stream", json={"source": uploaded_sample, "scale": 1, "creativity": 4})
+    assert resp.status_code == 200
+    assert ": keepalive" in resp.text
+    events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
+    assert any(e.get("phase") == "processing" and e.get("detail") == "Enhancing tile 1/2…" for e in events)
+    assert events[-1]["phase"] == "ready"
+
