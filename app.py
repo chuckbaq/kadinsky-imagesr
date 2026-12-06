@@ -205,6 +205,19 @@ def _save_temp(image: Image.Image, prefix: str) -> str:
     return str(path)
 
 
+def _save_preview_webp(image: Image.Image, prefix: str, quality: int = 92) -> str:
+    folder = get_upload_folder()
+    fd, filename = tempfile.mkstemp(prefix=prefix, suffix=".webp", dir=folder)
+    os.close(fd)
+    path = Path(filename)
+    try:
+        image.save(path, format="WEBP", quality=quality, method=4)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return str(path)
+
+
 def _render_events(source, scale, creativity, *, compare: bool):
     """Observe real phases; exhaust the inference generator before exporting PNGs."""
     if source is None:
@@ -245,36 +258,42 @@ def _render_events(source, scale, creativity, *, compare: bool):
     if fitted_size != original_size:
         info += f" · Input resized from {original_size[0]} × {original_size[1]} px"
     result_path = _save_temp(result, "imagesr-result-")
+    preview_path = None
     baseline_path = None
     if compare:
         try:
+            preview_path = _save_preview_webp(result, "imagesr-preview-")
             baseline = image if result.size == image.size else image.resize(result.size, Image.Resampling.BICUBIC)
-            baseline_path = _save_temp(baseline, "imagesr-baseline-")
+            baseline_path = _save_preview_webp(baseline, "imagesr-baseline-")
         except Exception:
             Path(result_path).unlink(missing_ok=True)
+            if preview_path is not None:
+                Path(preview_path).unlink(missing_ok=True)
             raise
     LOGGER.info("Export complete: output=%dx%d", result.width, result.height)
     yield {
         "phase": "ready",
         "paths": (result_path, baseline_path, info),
+        "preview_path": preview_path,
         "input_size": list(original_size),
         "processed_size": list(fitted_size),
         "output_size": list(result.size),
     }
 
 
-def _render(source, scale, creativity, *, compare: bool) -> tuple[str, str | None, str]:
-    result = None
+def _render(source, scale, creativity, *, compare: bool) -> tuple[str, str | None, str | None, str]:
+    ready = None
     with closing(_render_events(source, scale, creativity, compare=compare)) as events:
         for event in events:
             if event["phase"] == "ready":
-                result = event["paths"]
-    if result is None:
+                ready = event
+    if ready is None:
         raise RuntimeError("Processing ended without a result.")
-    return result
+    result_path, baseline_path, info = ready["paths"]
+    return result_path, baseline_path, ready.get("preview_path"), info
 
 
-def _run(source, scale, creativity, *, compare: bool) -> tuple[str, str | None, str]:
+def _run(source, scale, creativity, *, compare: bool) -> tuple[str, str | None, str | None, str]:
     if source is None:
         raise AppError("Upload a source image first.")
     try:
@@ -289,10 +308,11 @@ def _file_url(path: str) -> str:
 
 def api_enhance(source: str, scale: int = 4, creativity: int = 4) -> dict:
     """Enhance or upscale an uploaded image and return file URLs for the Studio."""
-    result, baseline, info = _run(source, scale, creativity, compare=True)
-    assert baseline is not None
+    result, baseline, preview, info = _run(source, scale, creativity, compare=True)
+    assert baseline is not None and preview is not None
     return {
         "image_url": _file_url(result),
+        "preview_url": _file_url(preview),
         "baseline_url": _file_url(baseline),
         "info": info,
         "scale": int(scale),
@@ -309,7 +329,8 @@ def api_enhance_stream(source: str, scale: int = 4, creativity: int = 4):
                     yield event
                     continue
                 result, baseline, info = event.pop("paths")
-                yield {
+                preview = event.pop("preview_path", None)
+                payload = {
                     **event,
                     "image_url": _file_url(result),
                     "baseline_url": _file_url(baseline),
@@ -317,6 +338,9 @@ def api_enhance_stream(source: str, scale: int = 4, creativity: int = 4):
                     "scale": int(scale),
                     "creativity": int(creativity),
                 }
+                if preview is not None:
+                    payload["preview_url"] = _file_url(preview)
+                yield payload
     except AppError:
         raise
     except (OSError, RuntimeError, ValueError) as error:
@@ -372,7 +396,7 @@ async def _http_file(request: Request):
     target = Path(resolved)
     if not target.is_file():
         return JSONResponse({"detail": "File not found."}, status_code=404)
-    return FileResponse(target)
+    return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
 
 
 async def _http_enhance(request: Request) -> JSONResponse:
