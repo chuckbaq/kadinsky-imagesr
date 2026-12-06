@@ -102,9 +102,11 @@ def test_error_cannot_emit_ready_and_releases_lock(app, monkeypatch, uploaded_sa
 
 def test_sync_api_remains_compatible(app, uploaded_sample):
     result = app.api_enhance(uploaded_sample, 2, 4)
-    assert set(result) == {"image_url", "baseline_url", "info", "scale", "creativity"}
+    assert set(result) == {"image_url", "preview_url", "baseline_url", "info", "scale", "creativity"}
     assert result["scale"] == 2
     assert result["image_url"].startswith("/api/files/")
+    assert result["preview_url"].endswith(".webp")
+    assert result["baseline_url"].endswith(".webp")
 
 
 def test_file_access_restricted_to_uploads_or_examples(app, uploaded_sample):
@@ -150,6 +152,13 @@ def test_http_endpoints_and_sse_stream(app):
     with Image.open(io.BytesIO(file_resp.content)) as out_img:
         assert out_img.size == (64, 48)
 
+    for key in ("preview_url", "baseline_url"):
+        prev_resp = client.get(enhanced[key])
+        assert prev_resp.status_code == 200
+        assert prev_resp.headers["content-type"].startswith("image/webp")
+        with Image.open(io.BytesIO(prev_resp.content)) as prev_img:
+            assert prev_img.size == (64, 48)
+
     stream_resp = client.post("/api/enhance_stream", json={"source": uploaded["path"], "scale": 1, "creativity": 4})
     assert stream_resp.status_code == 200
     assert stream_resp.headers["content-type"].startswith("text/event-stream")
@@ -160,6 +169,9 @@ def test_http_endpoints_and_sse_stream(app):
     ]
     assert [e["phase"] for e in events] == ["preparing", "waiting_gpu", "processing", "finalizing", "ready"]
     assert events[-1]["output_size"] == [32, 24]
+    assert events[-1]["preview_url"].endswith(".webp")
+    assert events[-1]["baseline_url"].endswith(".webp")
+    assert events[-1]["image_url"].endswith(".png")
 
     bad_scale = client.post("/api/enhance", json={"source": uploaded["path"], "scale": 3, "creativity": 4})
     assert bad_scale.status_code == 400
